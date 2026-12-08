@@ -15,7 +15,8 @@ A **local-first, zero-dependency** [Magpie](https://github.com/yetone/magpie) pa
   - Built-in support for Claude, OpenAI / Codex, Gemini, Antigravity (`agy-cli`), Cursor, GitHub Copilot, Grok, Kiro, DeepSeek, OpenRouter, Zed, Devin, Factory, ZCode, Qoder, **plus arbitrary custom product slugs**.
   - Supports **Monthly, Quarterly, Yearly, Weekly, Pay-as-you-go, Trial, and One-time** billing cycles, with dynamic channel and product filter pills driven by your actual ledger.
 - **Live Magpie Quota Fusion / 本机 Magpie 实时额度联动**
-  - Reads live 5h / 7d quota windows and non-sensitive account aliases from your local Magpie gateway (`/v1/magpie/quotas` & `providers.json`).
+  - Shows the 5h / 7d quota windows and account aliases Magpie last read, from your local Magpie gateway (`GET /v1/magpie/quotas?kept=1`, which never makes Magpie ask a vendor). Windows Magpie hasn't read since they reset, text-only windows and unlimited ones are shown as such, not as a percentage.
+  - Monthly subscriptions renew on their day of the month; quarterly, yearly and weekly ones are projected from their next renewal date or their last paid transaction.
   - Defaults to focusing on your active Magpie routed pool (`Routed only`), with one-click toggle to view all local/archived records and one-click import for newly discovered routed accounts.
 - **Interactive Spend Timeline & Ledger / 订阅消费时间线与明细表**
   - Magpie-styled SVG Gantt timeline showing paid periods, free trials, cancellations/refunds, subscription gaps, and upcoming scheduled renewals, color-coded by payment method or billing region with a CVD-safe palette (light & dark themes) and keyboard accessibility.
@@ -33,21 +34,21 @@ A **local-first, zero-dependency** [Magpie](https://github.com/yetone/magpie) pa
 ## Installation / 安装方式
 
 ```bash
-# Install from a GitHub repository / 从 GitHub 仓库安装
-magpie plugin add github:huangguang1999/magpie-account-map
+# Install from the Magpie community market / 从 Magpie 社区市场安装
+magpie plugin add @magpie-community/page-account-map
 
-# Or install from a local folder / 或从本地目录安装
-magpie plugin add /path/to/magpie-account-map
+# Or install directly from GitHub / 或直接从 GitHub 仓库安装
+magpie plugin add github:huangguang1999/magpie-account-map
 ```
 
 After installation, open **Plugins → Billing (账单)** in the Magpie sidebar.
 
 ### Plugin Options / 插件选项
 
-Default local loopback port is `3497`. If `3497` is in use on your machine, change it via:
+Default local loopback port is `3507`. If `3507` is in use on your machine, change it via:
 
 ```bash
-magpie plugin options <plugin-spec> '{"port": 3498}'
+magpie plugin options @magpie-community/page-account-map '{"port": 3508}'
 ```
 
 ---
@@ -66,7 +67,9 @@ When opening an empty ledger, the onboarding banner gives you three quick starts
 
 - **Strictly local storage**: your ledger is stored locally at `<magpie-config-dir>/magpie-account-map/ledger.json` (typically `~/.config/magpie/magpie-account-map/ledger.json`, file mode `0600`). Zero telemetry, zero cloud sync.
 - **No secrets stored**: only tracks subscription metadata, renewal days, prices, and optional card last-4 digits — never passwords, CVVs, full card numbers, or OAuth tokens.
-- **Loopback & per-boot key isolation**: listens only on `127.0.0.1`; every `/api/*` request requires a per-boot cryptographic `X-Plugin-Key` injected into the page, enforces strict origin checks, refuses non-loopback `Host` headers (DNS-rebinding protection), and runs cleanly inside `<iframe sandbox="allow-scripts">`.
+- **Loopback & per-boot key isolation**: always listens on `127.0.0.1` and serves only connections from this computer; every `/api/*` request requires a per-boot cryptographic `X-Plugin-Key` injected into the page, enforces strict origin checks, refuses non-loopback `Host` headers (DNS-rebinding protection), and runs cleanly inside `<iframe sandbox="allow-scripts">`. Inside Magpie it reads no `HOST` / `PORT` / `PAGE_KEY`-style environment variables.
+- **Reads nothing secret from Magpie**: the only thing it asks Magpie is the gateway's quota list; it never opens `providers.json` or any other Magpie file.
+- **Ledger safety**: a `ledger.json` that can't be read or parsed is left untouched and every write is refused until it is fixed or moved away; concurrent edits are applied one after another, so none is lost.
 
 ---
 
@@ -76,7 +79,8 @@ When opening an empty ledger, the onboarding banner gives you three quick starts
 # Run unit & server integration tests (Node 20+ built-in test runner, zero dependencies)
 npm test
 
-# Run standalone local server (default http://127.0.0.1:3497)
+# Run standalone local server (default http://127.0.0.1:3507).
+# Only this standalone mode reads PORT, GATEWAY / MAGPIE_GATEWAY and MAGPIE_KEY.
 node server.mjs
 ```
 

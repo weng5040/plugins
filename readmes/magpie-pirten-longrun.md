@@ -1,6 +1,6 @@
 # Magpie Pirten 长程 LongRun
 
-独立的 Magpie 供应商插件，用于继续被 Pirten 会话边界打断的 Responses 对话：
+独立的 Pirten 长程运行时，同时提供 Magpie 供应商适配器和无需 Magpie 的本地 Responses 服务，用于继续被会话边界打断的 Responses 对话：
 
 - `本会话累计调用已达 100 次上限`
 - `当前会话已达 100 轮上限`
@@ -68,7 +68,7 @@
 
 - Magpie 的 unary `/responses/compact` 端点不交给插件 provider；实际链路是 Magpie 让 Codex 在普通 `/responses` 上用 `compaction_trigger` 或标准摘要提示压缩，再由插件接管。`compaction_trigger` 会被放进 `tools: []` 的摘要请求，插件在没有顶层或内联工具声明时识别这类请求；若 loader 直接收到 `/responses/compact`，也走同一处理，不转发给 Pirten。Pirten 不支持原生上下文压缩，因此默认 `compactionMode: "local"` 在本地生成确定性交接摘要；设为 `compactionMode: "model"` 时，会先清理全部压缩元数据、媒体、旧压缩项和工具声明，按条稳定摘录成功的大工具输出、保留失败输出，再把历史编码成文本检查点并通过本机 Magpie 网关的普通 `POST /v1/responses` 调用配置的非 Pirten `<provider>/<model>`。模型成功后，返回内容会与最多 12000 字符的本地确定性锚点合并，保留首条任务、最新要求、关键结论和诊断行；上游失败、空回复、不完整响应或异常时回退完整本地摘要。路由组或 fallback 回落到本插件时只返回本地摘要，不再转发给 Pirten。生成摘要后记录待交接指纹，按上方轮次交接条件判断是否轮换。普通指令中的摘要相关文字按常规对话处理。
 - 历史回放里的 `type: "compaction"` / `compaction_summary` 会展开为纯文本用户消息（支持 `magpie1:` 摘要），`context_management` 中的 compaction 配置和 `x-codex-turn-metadata` 里的压缩标记在出站前移除。
-- 客户端回传本插件刚生成的摘要时，仅在账号、会话别名和摘要正文全部匹配时补回最近的真实问答及已配对工具记录，跳过客户端已保留的尾部；该恢复路径用于压缩后仍在工具循环或等待交接条件满足的会话。每个插件实例在内存中最多保留 16 份脱敏记录，每份最多 48K 估算 token，有效期 2 小时。重启后可校验交接指纹，原始问答只能从客户端提供的历史中取得。
+- 客户端回传本插件刚生成的摘要时，仅在账号、会话别名和摘要正文全部匹配时补回最近的真实问答及已配对工具记录，跳过客户端已保留的尾部；该恢复路径用于压缩后仍在工具循环或等待交接条件满足的会话。若压缩请求的历史形态与上次交接边界不一致，插件仍登记本次生成的摘要指纹和轮次基线（不缓存未核验尾部），后续只接受该摘要，旧摘要仍被拒绝。每个插件实例在内存中最多保留 16 份脱敏记录，每份最多 48K 估算 token，有效期 2 小时。重启后可校验交接指纹，原始问答只能从客户端提供的历史中取得。
 - Codex 按实际加载的模型目录和客户端设置决定何时压缩。例如，`magpie-models.json` 列出 256,000 tokens、有效比例 95% 时，回合后阈值 `model_post_turn_compact_threshold_percent = 80` 对应约 194,560 tokens。其他自动压缩上限也可能提前触发。插件出站预算单独按 200K 估算。
 - 撞到 `invalid_vault_reference` / `历史上下文引用无效` 时，清理所有历史引用后沿用原 alias 重试一次；撞到 `Incomplete reasoning settings...` 时，清理 reasoning 项后沿用原 alias 重试一次。每次错误类型最多重试一次，耗尽返回 400 `invalid_request`。
 - 上游拦截敏感内容时，插件在原会话先加强脱敏，仍被拦截时再省略旧工具输出（含检查点内的输出）。每步只在正文有变化时重试一次。多次提问时保留最近一次提问后的工具结果，单次长任务保留最后一组工具结果，调用与结果的配对关系始终保留。
@@ -175,6 +175,49 @@ magpie plugin add magpie-pirten-longrun
 Neon 使用 Gemini 原生接口，支持流式与非流式回复、工具调用、出站脱敏和同一会话严格绑定。GPT Responses 分组支持浏览器 Profile 校验、长程折叠、交接和质量补全。
 
 本插件使用独立 provider id `pirten-longrun`，不会覆盖已有的 `pirten` / `pirten-2` 配置，也不会自动迁移它们。
+
+## 独立运行时（不依赖 Magpie）
+
+核心逻辑位于 `src/runtime.mjs`，Magpie 入口 `index.mjs` 只是其中一层适配。可以单独启动本地 OpenAI Responses 兼容服务：
+
+```powershell
+# 固定 key 模式：服务端读取上游 Pirten key，客户端只拿随机本地 token
+node scripts/pirten-runtime.mjs --api-key-file C:\keys\d699.key --port 3430 --state-dir C:\pirten-state
+
+# 共用运行时模式：每个 Worker 的 Authorization: Bearer <Pirten key> 就是自己的上游 key
+node scripts/pirten-runtime.mjs --client-keys --port 3430 --state-dir C:\pirten-state
+```
+
+客户端把 `base_url` 指向服务输出的 `<url>/v1`（`/responses`、`/responses/compact`、`/models` 可用），并在 `Authorization: Bearer <clientToken>` 中放入本地 token（固定 key 模式）或该 Worker 自己的 Pirten key（`--client-keys`）。运行时沿用全部会话续跑、别名轮换、历史折叠、预算裁剪、脱敏、内容守卫与 SSE 流式透传；默认 `compactionMode: "local"`，不调用 Magpie 网关。也可用 `npm run pirten-runtime -- --help` 查看参数。
+
+运行时启动时会解析 `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY`；未显式配置时，在 Windows 上自动读取系统代理并注入 Node 的全局代理分发器，同时保留 `localhost` / `127.0.0.1` 直连。避免 Node `fetch` 默认绕过系统代理直连上游而触发 Cloudflare 地区拦截。
+
+`quality-orchestrator` 的固定 Worker 场景可以直接走独立运行时，每个 Worker 绑定自己的 key 文件：
+
+```powershell
+# 单 Worker / track：--api-key-file 作为默认 key，每轮 send/reply 前重新读取
+node scripts/quality-orchestrator.mjs track send owner/repo 42 --api-key-file C:\keys\d699.key --prompt "<任务>"
+
+# 固定 Worker 池 / mission：worker-1、worker-2 各自绑定不同 key 文件
+node scripts/quality-orchestrator.mjs mission init <repo> --goal "<目标>" --workers 2 `
+  --worker-api-key-file worker-1=C:\keys\d699.key `
+  --worker-api-key-file worker-2=C:\keys\a001.key
+```
+
+每轮派发前都会重新读取对应的 key 文件（所以直接替换文件内容即可在下一轮生效），校验 key 末 4 位与 `--account` / 已绑定账号一致，为该 Worker 启动独立运行时并写入隔离 `CODEX_HOME`（provider 为 `pirten-longrun`，直接使用 Codex 内置 `gpt-6.3-astra` 模型目录）。key 缺失、账号不匹配或运行时启动失败时在启动任何 Worker 前报错；会话/Worker 状态只记录 `runtimeBinding`（key 文件路径、末 4 位、SHA-256 指纹、本地运行时地址等），不记录上游密钥。任务运行中修改了 key 文件后，下一轮前置会使用新 key 并更新绑定审计。
+
+`track` 的批量 JSON 也支持每项独立配置：
+
+```json
+[
+  { "issue": 42, "apiKeyFile": "C:/keys/worker-42.key", "prompt": "..." },
+  { "issue": 58, "apiKeyFile": "C:/keys/a001.key", "prompt": "..." }
+]
+```
+
+同一批次只要任一项启用独立运行时，其余项也必须提供 key 文件或已有 `runtimeBinding`；缺失时在启动任何运行时或 Worker 前以 `worker_account_binding_not_ready` 阻断，不会静默回退 Magpie。
+
+原有的 `--account` / `--gateway-key-file` / Magpie 插件面板仍可使用；只在需要 Magpie 统一网关和浏览器 Profile 绑定检查时启用。
 
 ## 插件参数
 
